@@ -1,4 +1,7 @@
 import struct 
+import zlib 
+
+
 # GLOBAL MAP TO INCREASE THE READ SPEED
 mp = {}   # key : value 
 HEADER_FORMAT = ">BII"
@@ -39,7 +42,8 @@ def replay():
 def put(key, value):
     with open("data/logs.db", "ab") as f:    
         #data = ["Hello", "How are you", "Hello again"] # initial data for testing
-   
+        
+        encoded_key, encoded_value = key.encode(), value.encode() 
         # write the data in this format 
         # [keysize][valuesize][keybyte][valuebyte]
         # for now conside the data/value as the key 
@@ -47,18 +51,22 @@ def put(key, value):
         keysize = len(key.encode())
         valuesize = len(value.encode())
         constantwidth = struct.pack(HEADER_FORMAT, 0, keysize, valuesize)  
-        
-         
+       
+        c = zlib.crc32(constantwidth) 
+        nxt = zlib.crc32(encoded_key, c)
+        checksum = zlib.crc32(encoded_data, nxt) 
+       
+        f.write(checksum) 
         f.write(constantwidth)
         
         # write the actual key 
-        f.write(key.encode())   # this will act as key 
+        f.write(encoded_key)   # this will act as key 
 
         # find the offset to store in map 
         offset = f.tell() 
-        mp[(key.encode())] = (offset, valuesize)
+        mp[encoded_key] = (offset, valuesize)
         # write the value now 
-        f.write(value.encode())   # this will act as value 
+        f.write(encoded_value)   # this will act as value 
         
 
 def get(key):
