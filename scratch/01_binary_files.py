@@ -4,9 +4,10 @@ import zlib
 
 # GLOBAL MAP TO INCREASE THE READ SPEED
 mp = {}   # key : value 
-HEADER_FORMAT = ">BII"
+HEADER_FORMAT = ">IBII"
 TOMBSTONE = 0b00000001
 HEADER_SIZE = struct.calcsize(HEADER_FORMAT) 
+CRC_SIZE = 4
 
 # READ THE OLDER FILE FIRST 
 def replay(): 
@@ -19,20 +20,32 @@ def replay():
             if len(data) < HEADER_SIZE:
                 break 
             
-            flag, keysize, valuesize = struct.unpack(HEADER_FORMAT, data)
-           
-        
+            prevchecksum, flag, keysize, valuesize = struct.unpack(HEADER_FORMAT, data)
+             
+            headerval = data[CRC_SIZE:] 
+            checksum = zlib.crc32(headerval)
+
+            
             key = f.read(keysize)
             print(f"read the actual key bytes = {key}")
-            offset = f.tell() 
-            if flag & TOMBSTONE:
-                mp.pop(key, None)      
-                # tombstone does not have value bytest, but it shoud have key bytes to delete the key
-                continue 
-                
-            mp[key] = (offset, valuesize)      
+            checksum = zlib.crc32(key, checksum)
+
+            offset = f.tell()
+
+
             value = f.read(valuesize)
-            print(f"read the actual value bytes = {value}")
+            print(f"read the actual value bytes = {value}") 
+            checksum = zlib.crc32(value, checksum) 
+
+            if checksum == prevchecksum:
+                if flag & TOMBSTONE:
+                    mp.pop(key, None)
+                else:
+                    mp[key] = (offset, valuesize) 
+            
+            else:
+                # the data till now is verified, and the rest cannot be trusted   
+                break  
 
         print(f"build the in-memory hashmap = {mp}")
 
@@ -48,15 +61,19 @@ def put(key, value):
         # [keysize][valuesize][keybyte][valuebyte]
         # for now conside the data/value as the key 
         # write the sizes in constant-width so i know how much bytes to read to form one good key or value 
-        keysize = len(key.encode())
-        valuesize = len(value.encode())
-        constantwidth = struct.pack(HEADER_FORMAT, 0, keysize, valuesize)  
+        keysize = len(encoded_key)
+        valuesize = len(encoded_value)
+
+        #compute the checksum for HEADER first 
+        headerval = struct.pack(">BII", 0, keysize, valuesize) 
+        checksum = zlib.crc32(headerval)
+
+        #compute the checksum for actual data by chaining 
+        checksum = zlib.crc32(encoded_key, checksum)
+        checksum = zlib.crc32(encoded_value, checksum) 
+
+        constantwidth = struct.pack(HEADER_FORMAT, checksum, 0, keysize, valuesize)  
        
-        c = zlib.crc32(constantwidth) 
-        nxt = zlib.crc32(encoded_key, c)
-        checksum = zlib.crc32(encoded_data, nxt) 
-       
-        f.write(checksum) 
         f.write(constantwidth)
         
         # write the actual key 
@@ -64,10 +81,11 @@ def put(key, value):
 
         # find the offset to store in map 
         offset = f.tell() 
+
+        f.write(encoded_value)   # this will act as value 
         mp[encoded_key] = (offset, valuesize)
         # write the value now 
-        f.write(encoded_value)   # this will act as value 
-        
+       
 
 def get(key):
     # get the offset and size from the map and read the data 
@@ -91,12 +109,19 @@ def delete(key):
     # just append it to the file with one extra byte to the header 
     with open("data/logs.db", "ab") as f:
         keysize = len(key.encode())
+        encoded_key = key.encode() 
         
-        constantwidth = struct.pack(HEADER_FORMAT, 1, keysize, 0)
+        headerval = struct.pack(">BII", 1, keysize, 0)
+        checksum = zlib.crc32(headerval)
+
+        checksum = zlib.crc32(encoded_key, checksum)
+
+        constantwidth = struct.pack(HEADER_FORMAT, checksum, 1, keysize, 0)
+
         f.write(constantwidth)
         
         # write the key, because this is going to be deleted
-        f.write(key.encode())
+        f.write(encoded_key)
         # delete the key from mp 
         if key.encode() in mp:
             del mp[key.encode()]
