@@ -1,6 +1,6 @@
 import struct 
 import zlib 
-from record import pack_header, unpack_checksum 
+from record import get_checksum 
 
 # DATA ON DISK: [CRC][FLAG][KEYSIZE][VALUESIZE][KEY][VALUE]
 
@@ -14,7 +14,7 @@ HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
 # TODO look up how to open a file
 # using open now  
 # REPLAY: on startup this will build the mp to speed up the reads 
-with open("filename", "rb") as f:
+with open("data/logs.db", "rb") as f:
    
     while True:
     # start of the block, will be used for truncation of corrupted data 
@@ -27,10 +27,14 @@ with open("filename", "rb") as f:
         
         # torn write 
         if len(data) < HEADER_SIZE:
-            break 
+            break
+
         prevchecksum, flag, keysize, valuesize = struct.unpack(HEADER_FORMAT, data) 
 
-        if keysize > filesize:    # TODO: look up how to compute the filesize 
+        
+        filesize = float("inf")
+
+        if keysize > filesize:    # TODO: look up how to compute the filesize, currently infinity.  
             break 
 
         # read the key and value 
@@ -45,14 +49,16 @@ with open("filename", "rb") as f:
         # torn write 
         if len(key) < keysize or len(value) < valuesize:
             break 
-    
-        checksum = unpack_checksum(data, encoded_key, encode_val)  
+        
+        headerval = struct.pack(">BII", flag, keysize, valuesize)
+        checksum = get_checksum(headerval, key, value)
+
         if checksum == prevchecksum:
             # check if it is tombstone 
             if flag & TOMBSTONE:
                 mp.pop(key, None)
-                continue 
-            mp[key] = (offset, valuesize)   # offset: from where to read the data, valuesize how much data to read 
+            else: 
+                mp[key] = (offset, valuesize)   # offset: from where to read the data, valuesize how much data to read 
 
         else:
             # corrupted data 
@@ -65,7 +71,6 @@ with open("filename", "rb") as f:
 # THIS IS PUT FUNCTION, THIS IS THE WAY TO STORE THE DATA IN FILE 
 def put(key, value):
     with open("data/logs.db", "ab") as f:    
-        #data = ["Hello", "How are you", "Hello again"] # initial data for testing
         
         encoded_key, encoded_value = key.encode(), value.encode() 
         # write the data in this format 
@@ -73,9 +78,14 @@ def put(key, value):
         # for now conside the data/value as the key 
         # write the sizes in constant-width so i know how much bytes to read to form one good key or value 
         flag, keysize, valuesize = 0, len(encoded_key), len(encoded_value)
-        constantwidth = pack_header(flag, keysize, valuesize, encoded_key, encoded_value) 
-
-        f.write(constantwidth)
+        
+        headerval = struct.pack(">BII", flag, keysize, valuesize)
+        checksum  = get_checksum(headerval, encoded_key, encoded_value) 
+        
+        header = struct.pack(HEADER_FORMAT, checksum, flag, keysize, valuesize)
+        
+        # write the header first 
+        f.write(header)
         
         # write the actual key 
         f.write(encoded_key)   # this will act as key 
@@ -83,9 +93,10 @@ def put(key, value):
         # find the offset to store in map 
         offset = f.tell() 
 
+        # write the value now 
         f.write(encoded_value)   # this will act as value 
         mp[encoded_key] = (offset, valuesize)
-        # write the value now 
+
        
 
 def get(key):
@@ -111,10 +122,15 @@ def delete(key):
         encoded_key = key.encode() 
         
         flag, keysize, valuesize = 1, len(encoded_key), 0
-        constantwidth = fixed_header(flag, keysize, valuesize, encoded_key, 0)
-
-        f.write(constantwidth)
         
+        headerval = struct.pack(">BII", flag, keysize, valuesize)
+
+        # get the checksum 
+        checksum = get_checksum(headerval, encoded_key, b"")   # b"" is in empty byte object
+        
+        header = struct.pack(HEADER_FORMAT, checksum, flag, keysize, valuesize)
+        f.write(header)
+
         # write the key, because this is going to be deleted
         f.write(encoded_key)
         # delete the key from mp 
